@@ -5,4 +5,4 @@ import io.ktor.client.engine.okhttp.OkHttp
 
 public actual fun platformHttpClient(): HttpClient = HttpClient(OkHttp)
 
-internal actual val clientType: String = "android"
+internal actual val platformClientType: String = "android"

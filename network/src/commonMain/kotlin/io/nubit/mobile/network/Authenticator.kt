@@ -40,7 +40,7 @@ public class Authenticator(
     public suspend fun signIn(tenant: Tenant, credentials: JsonObject): Outcome<Session, ApiError> {
         val answer = apiCall<JsonObject> {
             client.post("${tenant.origin}/${contract.loginPath}") {
-                header(CLIENT_TYPE_HEADER, clientType)
+                header(CLIENT_TYPE_HEADER, platformClientType)
                 jsonBody(credentials)
             }
         }
@@ -63,7 +63,7 @@ public class Authenticator(
             if (path == null) return@flushLogouts true
             val answer = apiCall<Unit> {
                 client.post("${pending.tenant.origin}/$path") {
-                    header(CLIENT_TYPE_HEADER, clientType)
+                    header(CLIENT_TYPE_HEADER, platformClientType)
                     jsonBody(RefreshRequest(pending.refreshToken))
                 }
             }

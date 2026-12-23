@@ -6,30 +6,25 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.plugin
 import io.ktor.client.request.HttpRequestBuilder
-import io.ktor.client.request.header
-import io.ktor.client.request.post
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
-import io.ktor.http.isSuccess
 import io.nubit.mobile.session.Session
 import io.nubit.mobile.session.SessionManager
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.io.IOException
-import kotlinx.serialization.Serializable
 
 /** The request had no session to go with, or its session ended while it was on its way. */
 public class SessionEndedException : IllegalStateException("The session has ended")
 
 /** The access token has expired and the server could not be reached to renew it. The session is still good. */
-public class RenewalUnavailableException : IOException("The session could not be renewed now")
+public class RenewalUnavailableException(cause: Throwable) :
+    IOException("The session could not be renewed now", cause)
 
 /**
  * A client that speaks for the signed-in user. Relative paths go to the tenant; the token and the branch are only
@@ -92,36 +87,17 @@ internal class TokenRenewal(
             sessions.expire(current.id)
             return@withLock null
         }
-        // The server replaces the refresh token as it answers: leaving halfway would lose the session.
-        withContext(NonCancellable) { request(current, contract.refreshPath, refreshToken) }
-    }
-
-    @Suppress("TooGenericExceptionCaught") // Whatever went wrong on the way, the server has not refused anything.
-    private suspend fun request(session: Session, path: String, refreshToken: String): Session? {
-        val tokens = try {
-            val response = client.post("${session.tenant.origin}/$path") {
-                header(CLIENT_TYPE_HEADER, clientType)
-                jsonBody(RefreshRequest(refreshToken))
+        // The new tokens must be saved once the server has given them.
+        withContext(NonCancellable) {
+            when (val answer = client.refreshTokens("${current.tenant.origin}/${contract.refreshPath}", refreshToken)) {
+                is TokenRefresh.Renewed -> sessions.renew(current.id, answer.accessToken, answer.refreshToken)
+                TokenRefresh.Refused -> {
+                    sessions.expire(current.id)
+                    null
+                }
+                is TokenRefresh.Unavailable -> throw RenewalUnavailableException(answer.cause)
             }
-            when {
-                response.status.isSuccess() -> NubitJson.decodeFromString<RefreshResponse>(response.bodyAsText())
-                response.status in REFUSALS -> null
-                else -> throw RenewalUnavailableException()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            throw RenewalUnavailableException()
         }
-        if (tokens == null) {
-            sessions.expire(session.id)
-            return null
-        }
-        return sessions.renew(session.id, tokens.token, tokens.refreshToken)
-    }
-
-    private companion object {
-        val REFUSALS = setOf(HttpStatusCode.BadRequest, HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden)
     }
 }
 
@@ -133,14 +109,8 @@ private fun HttpRequestBuilder.isFor(session: Session): Boolean {
 
 private fun HttpRequestBuilder.sign(session: Session, contract: AuthContract) {
     headers[HttpHeaders.Authorization] = "Bearer ${session.accessToken}"
-    headers[CLIENT_TYPE_HEADER] = clientType
+    headers[CLIENT_TYPE_HEADER] = platformClientType
     session.branchId?.let { headers[contract.branchHeader] = it }
 }
 
 internal const val CLIENT_TYPE_HEADER = "X-Client-Type"
-
-@Serializable
-internal data class RefreshRequest(val refreshToken: String)
-
-@Serializable
-private data class RefreshResponse(val token: String, val refreshToken: String? = null)

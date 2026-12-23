@@ -149,6 +149,20 @@ class NetworkTest {
     }
 
     @Test
+    fun onlyARefusalIsARefusal() = runTest {
+        suspend fun refresh(status: HttpStatusCode, body: String = "") =
+            server { respond(body, status) }.refreshTokens("https://acme.lency.app/api/auth/refresh", "r1", "android")
+
+        listOf(400, 401, 403).forEach { assertEquals(TokenRefresh.Refused, refresh(HttpStatusCode.fromValue(it))) }
+        listOf(404, 429, 500, 503).forEach { assertIs<TokenRefresh.Unavailable>(refresh(HttpStatusCode.fromValue(it))) }
+        assertIs<TokenRefresh.Unavailable>(refresh(HttpStatusCode.OK, """{"token":""}"""))
+        val renewed = assertIs<TokenRefresh.Renewed>(refresh(HttpStatusCode.OK, """{"token":"a2","refreshToken":""}"""))
+        assertEquals("a2", renewed.accessToken)
+        assertNull(renewed.refreshToken)
+        assertTrue(requests.all { it.headers["X-Client-Type"] == "android" })
+    }
+
+    @Test
     fun aRefusedRenewalEndsTheSession() = runTest {
         val sessions = manager()
         sessions.start(acme, "a1", "r1")

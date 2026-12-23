@@ -43,6 +43,9 @@ Un backend con otras rutas las declara. Lency, que no renueva tokens:
 AuthContract(loginPath = "api/auth", refreshPath = null, logoutPath = null)
 ```
 
+Una app que todavía guarda la sesión por su cuenta puede usar solo la renovación, `HttpClient.refreshTokens(url, token)`,
+que separa un rechazo del servidor (`Refused`) de no haber llegado a él (`Unavailable`). Así la usa `nubit-erp-app`.
+
 ## Garantías
 
 Cada una tiene su prueba; no se cambian sin cambiarla.

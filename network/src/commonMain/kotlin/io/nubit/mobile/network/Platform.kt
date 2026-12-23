@@ -6,4 +6,4 @@ import io.ktor.client.HttpClient
 public expect fun platformHttpClient(): HttpClient
 
 /** `X-Client-Type`: it makes the backend answer with tokens in the body instead of cookies. */
-internal expect val clientType: String
+internal expect val platformClientType: String
