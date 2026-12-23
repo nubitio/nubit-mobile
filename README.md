@@ -9,7 +9,9 @@ Lo transversal de las apps móviles de Nubit, en Kotlin Multiplatform (Android e
 | `session` | `SessionManager`, `TenantPolicy`, almacenamiento cifrado (Android Keystore, Keychain) |
 | `network` | `sessionHttpClient` (Ktor: token, sede, renovación), `Authenticator`, `apiCall` |
 
-`network` incluye a `session`, y `session` a `core`.
+| `outbox` | `Outbox`: lo hecho sin conexión, guardado hasta que el servidor lo tiene |
+
+`network` incluye a `session`, y `session` a `core`. `outbox` solo incluye a `core`.
 
 ## Uso
 
@@ -46,6 +48,35 @@ AuthContract(loginPath = "api/auth", refreshPath = null, logoutPath = null)
 Una app que todavía guarda la sesión por su cuenta puede usar solo la renovación, `HttpClient.refreshTokens(url, token)`,
 que separa un rechazo del servidor (`Refused`) de no haber llegado a él (`Unavailable`). Así la usa `nubit-erp-app`.
 
+### Sin conexión
+
+```kotlin
+val outbox = Outbox(BundledSQLiteDriver(), context.getDatabasePath("nubit_outbox.sqlite").path)   // uno por app
+val scope = OutboxScope(tenant = session.tenant.origin, lane = userId)                             // o la sede
+
+val loan = outbox.enqueue(scope, "loan", loanJson)
+outbox.enqueue(scope, "payment", paymentJson, dependsOn = loan)
+
+outbox.deliver(scope) { operation ->
+    val answer = apiCall<CreatedDto> {
+        client.post(pathOf(operation)) {
+            header(IDEMPOTENCY_HEADER, operation.key)
+            jsonBody(bodyOf(operation))                 // operation.dependencyResult: el id del préstamo
+        }
+    }
+    when (answer) {
+        is Outcome.Success -> Delivery.Delivered(result = answer.value.id)
+        is Outcome.Failure -> Delivery.of(answer.error)
+    }
+}
+```
+
+`OutboxRunner` lo repite con la app abierta; con la app cerrada, cada app usa su WorkManager. `observe(tenant)` da lo
+pendiente y lo rechazado, para mostrarlo.
+
+El backend tiene que respetar `Idempotency-Key` en cada ruta que se use así. Sin eso, una respuesta perdida puede
+registrar dos veces lo mismo.
+
 ## Garantías
 
 Cada una tiene su prueba; no se cambian sin cambiarla.
@@ -55,6 +86,9 @@ Cada una tiene su prueba; no se cambian sin cambiarla.
 - Varias peticiones con el token vencido lo renuevan una sola vez.
 - Una respuesta que llega después de cambiar de empresa se descarta.
 - Cerrar sesión funciona sin conexión; el servidor se entera después.
+- Lo encolado no se pierde: sale de la cola cuando el servidor lo tiene, o cuando una persona lo descarta.
+- Cada operación lleva la misma clave en todos sus intentos, y solo se envía desde una sesión de su empresa y su carril.
+- Un rechazo no detiene la cola: esperan solo las operaciones que dependen de la rechazada.
 - La librería no escribe registros. Los cuerpos de las peticiones llevan datos personales: no los registres.
 
 ## Qué entra aquí
@@ -68,6 +102,9 @@ pantallas y los temas se quedan en cada app.
 - Con `minSdk` menor a 26, *core library desugaring* activo: las fechas usan `java.time`.
 - Excluir del respaldo de Android las preferencias `nubit_secure_store`; en otro teléfono no se pueden descifrar.
 
+- El archivo de `outbox` no se borra al cerrar sesión ni al cambiar de empresa, y guarda datos personales sin cifrar hasta
+  que se entregan: va en el almacenamiento privado de la app.
+
 ## Desarrollo
 
 ```bash
@@ -80,5 +117,5 @@ Para probar un cambio dentro de una app sin publicar, en su `settings.gradle`: `
 
 ## Versiones
 
-Semver. Un tag `vX.Y.Z` publica `io.nubit.mobile:{core,session,network}` en GitHub Packages. Para consumirlo, la app
+Semver. Un tag `vX.Y.Z` publica `io.nubit.mobile:{core,session,network,outbox}` en GitHub Packages. Para consumirlo, la app
 necesita ese repositorio Maven y un token con `read:packages`.

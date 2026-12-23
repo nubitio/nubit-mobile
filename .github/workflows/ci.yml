@@ -24,9 +24,8 @@ jobs:
           cache: gradle
       - run: ./gradlew testAndroidHostTest
 
-  # macOS minutes are expensive: iOS runs on main and before publishing, not on every PR.
+  # On every PR too: the repository is public, so macOS costs nothing.
   ios:
-    if: github.event_name == 'push'
     runs-on: macos-26
     timeout-minutes: 40
     steps:
