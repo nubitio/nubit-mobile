@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "nubit-mobile"
-include(":core", ":session", ":network")
+include(":core", ":session", ":network", ":outbox")
