@@ -26,14 +26,17 @@ import kotlinx.coroutines.withContext
  *
  * @param driver the app's SQLite: `BundledSQLiteDriver()`, or `AndroidSQLiteDriver()`.
  * @param path the full path of the file. Its folder must exist.
+ * @param cipher seals what each operation carries while it waits; null keeps it as the app gave it. Adding one later
+ *   is safe: what was already queued is still sent.
  */
 public class Outbox(
     driver: SQLiteDriver,
     path: String,
     private val clock: Clock = Clock.System,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    cipher: OutboxCipher? = null,
 ) {
-    private val table by lazy { OperationTable(driver.open(path)) }
+    private val table by lazy { OperationTable(driver.open(path), cipher) }
     private val lock = Mutex()
     private val sending = Mutex()
     private val changes = MutableStateFlow(0)
@@ -81,9 +84,17 @@ public class Outbox(
         var last = 0L
         while (true) {
             // Noted before sending: from here on, the server may have it.
-            val next = write { next(scope, after = last)?.also { markSent(it.operation.key) } } ?: break
+            val next = write {
+                next(scope, after = last)?.also {
+                    if (it.readable) markSent(it.operation.key) else markUnreadable(it.operation.key)
+                }
+            } ?: break
             last = next.position
             val key = next.operation.key
+            if (!next.readable) {
+                refused++
+                continue
+            }
             val delivery = try {
                 sender.send(next.operation)
             } catch (e: CancellationException) {

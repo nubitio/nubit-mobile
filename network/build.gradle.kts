@@ -25,6 +25,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(project(":session"))
+            api(project(":telemetry"))
             api(libs.ktor.client.core)
             api(libs.serialization.json)
         }
