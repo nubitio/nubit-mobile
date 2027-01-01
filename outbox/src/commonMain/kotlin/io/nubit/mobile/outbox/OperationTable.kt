@@ -9,11 +9,19 @@ import kotlin.time.Instant
 /** How long a delivered operation is remembered, without its body, for those that may still depend on it. */
 internal val RECEIPTS_KEPT = 30.days
 
-/** An operation about to be sent, and its place in the queue. */
-internal class Queued(val position: Long, val operation: Operation)
+/**
+ * An operation about to be sent, and its place in the queue.
+ *
+ * @property readable false when what it carries was sealed and cannot be opened here: it must not be sent.
+ */
+internal class Queued(val position: Long, val readable: Boolean, val operation: Operation)
 
-/** The queue in SQLite. Not safe for several threads: [Outbox] takes care of it. */
-internal class OperationTable(private val db: SQLiteConnection) {
+/**
+ * The queue in SQLite. Not safe for several threads: [Outbox] takes care of it.
+ *
+ * @param cipher seals the body, the result and the error of each operation; null keeps them as they are.
+ */
+internal class OperationTable(private val db: SQLiteConnection, private val cipher: OutboxCipher? = null) {
 
     init {
         val version = query("PRAGMA user_version") { getLong(0) }.single()
@@ -45,7 +53,7 @@ internal class OperationTable(private val db: SQLiteConnection) {
         operation.scope.tenant,
         operation.scope.lane,
         operation.kind,
-        operation.body,
+        seal(operation.body, operation.key, BODY),
         operation.dependsOn,
         operation.createdAt.toEpochMilliseconds(),
     )
@@ -80,15 +88,20 @@ internal class OperationTable(private val db: SQLiteConnection) {
     /** The body goes: the server has it now, and it carries personal data. */
     fun markDelivered(key: String, result: String?, at: Instant) = update(
         "UPDATE operation SET status = '$DELIVERED', body = '', error = NULL, result = ?, delivered_at = ? WHERE key = ?",
-        result,
+        seal(result, key, RESULT),
         at.toEpochMilliseconds(),
         key,
     )
 
     fun markRefused(key: String, reason: String?) =
-        update("UPDATE operation SET status = '$REFUSED', error = ? WHERE key = ?", reason, key)
+        update("UPDATE operation SET status = '$REFUSED', error = ? WHERE key = ?", seal(reason, key, ERROR), key)
 
-    fun markNotNow(key: String, reason: String?) = update("UPDATE operation SET error = ? WHERE key = ?", reason, key)
+    /** Set aside as it is: nothing of it can be read, so nothing of it can be sent. */
+    fun markUnreadable(key: String) =
+        update("UPDATE operation SET status = '$REFUSED', error = ? WHERE key = ?", Operation.UNREADABLE, key)
+
+    fun markNotNow(key: String, reason: String?) =
+        update("UPDATE operation SET error = ? WHERE key = ?", seal(reason, key, ERROR), key)
 
     fun retry(key: String): Boolean =
         changed("UPDATE operation SET status = '$PENDING' WHERE key = ? AND status = '$REFUSED'", key)
@@ -134,29 +147,59 @@ internal class OperationTable(private val db: SQLiteConnection) {
     }
 
     @Suppress("MagicNumber") // The columns of SELECT, in order.
-    private fun SQLiteStatement.queued() = Queued(
-        position = getLong(0),
-        operation = Operation(
-            key = getText(1),
-            scope = OutboxScope(getText(2), getText(3)),
-            kind = getText(4),
-            body = getText(5),
-            createdAt = Instant.fromEpochMilliseconds(getLong(6)),
-            dependsOn = textOrNull(7),
-            dependencyResult = textOrNull(8),
-            status = if (getText(9) == REFUSED) Operation.Status.Refused else Operation.Status.Pending,
-            attempts = getLong(10).toInt(),
-            error = textOrNull(11),
-        ),
-    )
+    private fun SQLiteStatement.queued(): Queued {
+        val key = getText(1)
+        val dependsOn = textOrNull(7)
+        val body = open(getText(5), key, BODY)
+        val result = textOrNull(8)?.let { open(it, dependsOn.orEmpty(), RESULT) }
+        val readable = body != null && (isNull(8) || result != null)
+        return Queued(
+            position = getLong(0),
+            readable = readable,
+            operation = Operation(
+                key = key,
+                scope = OutboxScope(getText(2), getText(3)),
+                kind = getText(4),
+                body = body.orEmpty(),
+                createdAt = Instant.fromEpochMilliseconds(getLong(6)),
+                dependsOn = dependsOn,
+                dependencyResult = result,
+                status = if (!readable || getText(9) == REFUSED) Operation.Status.Refused else Operation.Status.Pending,
+                attempts = getLong(10).toInt(),
+                error = if (readable) textOrNull(11)?.let { open(it, key, ERROR) } else Operation.UNREADABLE,
+            ),
+        )
+    }
 
     private fun SQLiteStatement.textOrNull(column: Int): String? = if (isNull(column)) null else getText(column)
+
+    private fun seal(text: String?, key: String, part: String): String? =
+        if (text == null || cipher == null) text else SEALED + cipher.seal(text, "$key/$part")
+
+    /** Null when it was sealed and does not open: another key, another row, or no cipher at all. */
+    @Suppress("TooGenericExceptionCaught") // Whatever the cipher throws, the text was not read.
+    private fun open(text: String, key: String, part: String): String? = when {
+        // Queued before the app had a cipher.
+        !text.startsWith(SEALED) -> text
+        cipher == null -> null
+        else -> try {
+            cipher.open(text.removePrefix(SEALED), "$key/$part")
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     private companion object {
         const val VERSION = 1L
         const val PENDING = "pending"
         const val REFUSED = "refused"
         const val DELIVERED = "delivered"
+
+        /** What a sealed text starts with. No body, result or error of an app starts like this. */
+        const val SEALED = "nubit-sealed:1:"
+        const val BODY = "body"
+        const val RESULT = "result"
+        const val ERROR = "error"
 
         const val SELECT = "SELECT o.position, o.key, o.tenant, o.lane, o.kind, o.body, o.created_at, o.depends_on, " +
             "d.result, o.status, o.attempts, o.error FROM operation o LEFT JOIN operation d ON d.key = o.depends_on"

@@ -25,7 +25,16 @@ public sealed interface ApiError {
     /** The server refused the data; [violations] says which fields. */
     public data class Invalid(override val message: String?, val violations: List<Violation>) : ApiError
 
-    public data class Http(val status: Int, override val message: String?) : ApiError
+    /**
+     * Any other status.
+     *
+     * @property retryAfterSeconds what the server put in `Retry-After`: it is not refusing, it is asking to come back.
+     */
+    public data class Http(
+        val status: Int,
+        override val message: String?,
+        val retryAfterSeconds: Int? = null,
+    ) : ApiError
 
     /** The answer was not what the app expected. */
     public data class Unexpected(val cause: Throwable) : ApiError
@@ -54,3 +63,16 @@ public sealed interface ApiError {
 }
 
 public data class Violation(val field: String, val message: String)
+
+/**
+ * Turns the answer of a backend that refused a call into an [ApiError]. Write one for a backend whose errors are not
+ * API Platform's; keep 401 as [ApiError.Unauthorized], which is what tells the app that the session is over.
+ */
+public fun interface ApiErrorDecoder {
+    public fun decode(status: Int, body: String): ApiError
+
+    public companion object {
+        /** RFC 7807 and Hydra, as `nubitio/admin-bundle` answers: [ApiError.fromResponse]. */
+        public val Default: ApiErrorDecoder = ApiErrorDecoder { status, body -> ApiError.fromResponse(status, body) }
+    }
+}

@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: read
+  # `security-takya` takes Takya's runtime from GitHub Packages.
+  packages: read
 
 jobs:
   test:
@@ -23,6 +25,9 @@ jobs:
           distribution: temurin
           cache: gradle
       - run: ./gradlew testAndroidHostTest
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # On every PR too: the repository is public, so macOS costs nothing.
   ios:

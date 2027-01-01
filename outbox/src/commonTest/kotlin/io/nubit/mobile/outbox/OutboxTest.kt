@@ -283,6 +283,13 @@ class OutboxTest {
     }
 
     @Test
+    fun aConflictThatSaysWhenToComeBackIsNotARefusal() {
+        // The same key while its first request is still being handled: the server has it, or will.
+        assertIs<Delivery.NotNow>(Delivery.of(ApiError.Http(409, "Request in progress", retryAfterSeconds = 1)))
+        assertEquals(Delivery.Refused("Taken"), Delivery.of(ApiError.Http(409, "Taken")))
+    }
+
+    @Test
     fun theBodyStaysOutOfTheLogs() = runTest {
         val outbox = outbox()
         outbox.enqueue(scope, "payment", "secret")

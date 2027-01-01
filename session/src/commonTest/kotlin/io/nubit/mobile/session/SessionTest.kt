@@ -129,6 +129,70 @@ class SessionTest {
     }
 
     @Test
+    fun inDevelopmentAnyServerCanBeATenant() {
+        val development = TenantPolicy(setOf("lency.app"), anyHostInDevelopment = true)
+
+        assertEquals("https://staging.example.com", development.resolve("https://Staging.example.com/")?.origin)
+        assertEquals("http://10.0.2.2:8000", development.resolve("http://10.0.2.2:8000/")?.origin)
+        assertEquals("http://localhost", development.resolve("http://localhost")?.origin)
+        listOf(
+            "http://staging.example.com",
+            "http://192.168.1.20:8000",
+            "http://localhost:0",
+            "http://localhost:70000",
+            "https://staging.example.com/api",
+            "https://user@staging.example.com",
+            "https://staging.example.com:8443",
+        ).forEach { assertNull(development.resolve(it), it) }
+        assertNull(policy.resolve("https://staging.example.com"))
+        assertNull(policy.resolve("http://localhost:8000"))
+    }
+
+    @Test
+    fun aServerThatMovesTakesItsSessionAndItsSignOutsAlong() = runTest {
+        val before = manager()
+        before.start(acme, "a0", "r0")
+        before.signOut()
+        before.start(acme, "a1", "r1")
+        // The next version no longer talks to lency.app.
+        val moved = TenantPolicy(setOf("nubit.site"))
+        val sessions = SessionManager(store, moved, emptyList(), UnconfinedTestDispatcher(testScheduler))
+
+        sessions.moveTenant { it.replace(".lency.app", ".nubit.site").takeIf { to -> to != it } }
+        sessions.restore()
+
+        assertEquals("https://acme.nubit.site", sessions.current?.tenant?.origin)
+        assertEquals("a1", sessions.current?.accessToken)
+        val revoked = mutableListOf<String>()
+        sessions.flushLogouts { revoked += "${it.tenant.origin} ${it.refreshToken}"; true }
+        assertEquals(listOf("https://acme.nubit.site r0"), revoked)
+    }
+
+    @Test
+    fun aMoveIsSeenByWhoIsAlreadySignedIn() = runTest {
+        val sessions = manager()
+        val session = sessions.start(acme, "a1", "r1")
+
+        sessions.moveTenant { "https://acme.nubit.site" }
+
+        assertEquals("https://acme.nubit.site", sessions.current?.tenant?.origin)
+        assertEquals(session.id, sessions.current?.id)
+        assertEquals("a2", sessions.renew(session.id, "a2", null)?.accessToken)
+    }
+
+    @Test
+    fun aMoveToWhereTheAppMayNotGoIsIgnored() = runTest {
+        val sessions = manager()
+        sessions.start(acme, "a1", "r1")
+
+        sessions.moveTenant { "https://acme.evil.com" }
+        sessions.moveTenant { null }
+
+        assertEquals(acme, sessions.current?.tenant)
+        assertEquals(0, cleaned)
+    }
+
+    @Test
     fun anExpiredSessionHasNothingToRevoke() = runTest {
         val sessions = manager()
         sessions.expire(sessions.start(acme, "a1", "r1").id)

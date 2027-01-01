@@ -39,4 +39,12 @@ public data class Operation(
 
     // The body has personal data: it stays out of the logs.
     override fun toString(): String = "Operation(key=$key, kind=$kind, status=$status, attempts=$attempts)"
+
+    public companion object {
+        /**
+         * The [error] of an operation whose content was sealed and cannot be opened on this device any more: the key
+         * was lost, or the file was changed by hand. It is never sent; only [Outbox.discard] is left.
+         */
+        public const val UNREADABLE: String = "nubit.outbox.unreadable"
+    }
 }

@@ -25,7 +25,9 @@ public sealed interface Delivery {
         public fun of(error: ApiError): Delivery = when (error) {
             is ApiError.Forbidden, is ApiError.Invalid -> Refused(error.message)
             is ApiError.Http ->
-                if (error.status in CLIENT_ERRORS && error.status !in PASSING) {
+                // A server that says when to come back is not refusing: a 409 with `Retry-After` is how a backend
+                // answers a key whose first request is still being handled.
+                if (error.status in CLIENT_ERRORS && error.status !in PASSING && error.retryAfterSeconds == null) {
                     Refused(error.message)
                 } else {
                     NotNow(error.message)

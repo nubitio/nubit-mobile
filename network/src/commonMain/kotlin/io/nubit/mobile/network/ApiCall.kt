@@ -6,9 +6,11 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.nubit.mobile.core.ApiError
+import io.nubit.mobile.core.ApiErrorDecoder
 import io.nubit.mobile.core.Outcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.io.IOException
@@ -23,24 +25,37 @@ public val NubitJson: Json = Json {
     explicitNulls = false
 }
 
-/** Runs [request] and reads its answer as [T] ([Unit] ignores the body). Only cancellation is thrown. */
-public suspend inline fun <reified T> apiCall(noinline request: suspend () -> HttpResponse): Outcome<T, ApiError> =
+/**
+ * Runs [request] and reads its answer as [T] ([Unit] ignores the body). Only cancellation is thrown.
+ *
+ * @param errors reads the answer of a refused call; pass one for a backend whose errors are not API Platform's.
+ */
+public suspend inline fun <reified T> apiCall(
+    errors: ApiErrorDecoder = ApiErrorDecoder.Default,
+    noinline request: suspend () -> HttpResponse,
+): Outcome<T, ApiError> =
     if (T::class == Unit::class) {
-        apiCall(request) { Unit as T }
+        apiCall(errors, request) { Unit as T }
     } else {
         val serializer: DeserializationStrategy<T> = NubitJson.serializersModule.serializer<T>()
-        apiCall(request) { NubitJson.decodeFromString(serializer, it) }
+        apiCall(errors, request) { NubitJson.decodeFromString(serializer, it) }
     }
 
 @PublishedApi
 @Suppress("TooGenericExceptionCaught") // Every failure is part of the answer.
-internal suspend fun <T> apiCall(request: suspend () -> HttpResponse, decode: (String) -> T): Outcome<T, ApiError> = try {
+internal suspend fun <T> apiCall(
+    errors: ApiErrorDecoder,
+    request: suspend () -> HttpResponse,
+    decode: (String) -> T,
+): Outcome<T, ApiError> = try {
     val response = request()
     val body = response.bodyAsText()
     if (response.status.isSuccess()) {
         Outcome.Success(decode(body))
     } else {
-        Outcome.Failure(ApiError.fromResponse(response.status.value, body))
+        val error = errors.decode(response.status.value, body)
+        val retryAfter = response.headers[HttpHeaders.RetryAfter]?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
+        Outcome.Failure(if (error is ApiError.Http && retryAfter != null) error.copy(retryAfterSeconds = retryAfter) else error)
     }
 } catch (e: CancellationException) {
     throw e

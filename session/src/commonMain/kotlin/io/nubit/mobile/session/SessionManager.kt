@@ -104,6 +104,27 @@ public class SessionManager(
         if (done.isNotEmpty()) change { writePending(readPending() - done.toSet()) }
     }
 
+    /**
+     * Follows a server that changed its address: the session and the sign-outs still to send go to what [moved]
+     * answers for their origin; null leaves one where it is, and so does an address this app may not talk to.
+     *
+     * Call it before [restore], so a session on an address the policy no longer accepts is moved and not dropped.
+     */
+    public suspend fun moveTenant(moved: (String) -> String?): Unit = change {
+        val target = { origin: String -> moved(origin)?.let(policy::resolve)?.origin?.takeIf { it != origin } }
+        val stored = store.read(KEY_SESSION)
+            ?.let { runCatching { json.decodeFromString(StoredSession.serializer(), it) }.getOrNull() }
+        val origin = stored?.let { target(it.tenant) }
+        if (stored != null && origin != null) {
+            val raw = json.encodeToString(StoredSession.serializer(), stored.copy(tenant = origin))
+            store.write(KEY_SESSION, raw)
+            if (current?.id == stored.id) decodeSession(raw)?.let { _state.value = SessionState.SignedIn(it) }
+        }
+        val pending = readPending()
+        val retargeted = pending.map { entry -> target(entry.tenant)?.let { entry.copy(tenant = it) } ?: entry }
+        if (retargeted != pending) writePending(retargeted.distinct())
+    }
+
     /** One change at a time, and never half done because a screen closed. */
     private suspend fun <T> change(block: suspend () -> T): T =
         withContext(NonCancellable + io) { lock.withLock { block() } }

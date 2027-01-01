@@ -12,6 +12,7 @@ import io.nubit.mobile.session.Tenant
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.json.JsonArray
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -24,6 +25,7 @@ public class Authenticator(
     private val contract: AuthContract = AuthContract(),
     base: HttpClient = platformHttpClient(),
     timeout: Duration = 30.seconds,
+    private val attestor: DeviceAttestor? = null,
 ) {
     private val client = base.withTimeout(timeout)
 
@@ -38,15 +40,42 @@ public class Authenticator(
 
     /** For backends whose login takes other fields ("email", "branchId"). */
     public suspend fun signIn(tenant: Tenant, credentials: JsonObject): Outcome<Session, ApiError> {
+        val attestation = attest(tenant)
         val answer = apiCall<JsonObject> {
             client.post("${tenant.origin}/${contract.loginPath}") {
                 header(CLIENT_TYPE_HEADER, platformClientType)
-                jsonBody(credentials)
+                jsonBody(if (attestation == null) credentials else JsonObject(credentials + ("attestation" to attestation)))
             }
         }
         return when (answer) {
             is Outcome.Failure -> answer
             is Outcome.Success -> start(tenant, answer.value)
+        }
+    }
+
+    /**
+     * The statement of the phone for a new nonce, or null: no attestor, a backend that asks for none, no connection
+     * or a phone that cannot give one. The server decides what a sign-in without it is worth.
+     */
+    @Suppress("TooGenericExceptionCaught") // Whatever an app's attestor throws, the sign-in goes on without.
+    private suspend fun attest(tenant: Tenant): JsonObject? {
+        val path = contract.noncePath ?: return null
+        val attestor = attestor ?: return null
+        val issued = apiCall<JsonObject> {
+            client.post("${tenant.origin}/$path") { header(CLIENT_TYPE_HEADER, platformClientType) }
+        }
+        val nonce = ((issued as? Outcome.Success)?.value?.get("nonce") as? JsonPrimitive)?.contentOrNull ?: return null
+        val statement = try {
+            attestor.attest(nonce)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        return buildJsonObject {
+            put("nonce", nonce)
+            put("platform", platformClientType)
+            put("statement", statement)
         }
     }
 
